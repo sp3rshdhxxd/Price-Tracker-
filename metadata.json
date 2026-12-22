@@ -1,0 +1,6 @@
+{
+  "name": "Price Tracker",
+  "description": "Track product prices from Amazon India, Flipkart, and Apple India with AI-powered price extraction and portfolio totals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
