@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.FilterListOff
 import androidx.compose.material3.AlertDialog
@@ -39,7 +40,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,8 +55,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.local.CategoryEntity
 import com.example.ui.components.AddProductSheet
+import com.example.ui.components.AssignCategorySheet
+import com.example.ui.components.CategoryFilterStrip
+import com.example.ui.components.CreateOrRenameCategoryDialog
 import com.example.ui.components.FilterProductsSheet
+import com.example.ui.components.ManageCategoriesSheet
 import com.example.ui.components.PortfolioSummaryCard
 import com.example.ui.components.ProductCard
 import com.example.ui.components.ProductListToolbar
@@ -63,6 +71,15 @@ import com.example.ui.viewmodel.WebViewVerifyTarget
 import com.example.util.PriceTrendFilter
 import com.example.util.StockStatusFilter
 
+private sealed interface CategoryDialogMode {
+    data object None : CategoryDialogMode
+    data object CreateFromStrip : CategoryDialogMode
+    data object CreateFromAddSheet : CategoryDialogMode
+    data class CreateForProduct(val productId: Long) : CategoryDialogMode
+    data object CreateFromManage : CategoryDialogMode
+    data class Rename(val category: CategoryEntity) : CategoryDialogMode
+}
+
 @Composable
 fun PriceTrackerScreen(
     viewModel: PriceTrackerViewModel,
@@ -71,6 +88,7 @@ fun PriceTrackerScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    var categoryDialogMode by remember { mutableStateOf<CategoryDialogMode>(CategoryDialogMode.None) }
 
     LaunchedEffect(uiState.snackbarMessage) {
         val message = uiState.snackbarMessage
@@ -150,17 +168,35 @@ fun PriceTrackerScreen(
                         refreshProgress = uiState.refreshAllProgress,
                         onRefreshAll = { viewModel.refreshAllProducts() },
                         onCancelRefresh = { viewModel.cancelRefreshAll() },
+                        scopeLabel = uiState.summaryScopeLabel,
+                    )
+                }
+
+                // Custom Category Filter Strip
+                item(key = "category_strip") {
+                    CategoryFilterStrip(
+                        categories = uiState.categories,
+                        selectedCategory = uiState.selectedCategory,
+                        totalCount = uiState.allProducts.size,
+                        categoryCounts = uiState.categoryCounts,
+                        uncategorizedCount = uiState.uncategorizedCount,
+                        onSelectCategory = viewModel::selectCategory,
+                        onCreateCategoryClick = {
+                            viewModel.clearCategoryError()
+                            categoryDialogMode = CategoryDialogMode.CreateFromStrip
+                        },
+                        onManageCategoriesClick = viewModel::openManageCategories,
                     )
                 }
 
                 // Sort, Filter, and Reorder Controls Bar
-                if (uiState.allProducts.isNotEmpty()) {
+                if (uiState.productsInCategory.isNotEmpty()) {
                     item(key = "controls_toolbar") {
                         ProductListToolbar(
                             sortOption = uiState.sortOption,
                             filterState = uiState.filterState,
                             isReorderMode = uiState.isReorderMode,
-                            canReorder = uiState.allProducts.size > 1,
+                            canReorder = uiState.productsInCategory.size > 1,
                             onSelectSort = viewModel::setSortOption,
                             onOpenFilters = viewModel::openFilterSheet,
                             onToggleReorder = viewModel::toggleReorderMode,
@@ -175,6 +211,13 @@ fun PriceTrackerScreen(
                 if (uiState.allProducts.isEmpty()) {
                     item(key = "empty_state") {
                         EmptyWatchlistCard(
+                            onAddClick = { viewModel.openAddSheet() },
+                        )
+                    }
+                } else if (uiState.productsInCategory.isEmpty() && !uiState.summaryScopeLabel.isNullOrBlank()) {
+                    item(key = "category_empty_state") {
+                        EmptyCategoryCard(
+                            categoryName = uiState.summaryScopeLabel.orEmpty(),
                             onAddClick = { viewModel.openAddSheet() },
                         )
                     }
@@ -201,6 +244,8 @@ fun PriceTrackerScreen(
                             onOpenExternal = { viewModel.openCaptchaWebView(product) },
                             onDelete = { viewModel.requestDeleteProduct(product) },
                             onOpenWebViewVerify = { viewModel.openCaptchaWebView(product) },
+                            categoryName = product.categoryId?.let { uiState.categoryNamesById[it] },
+                            onChangeCategory = { viewModel.openCategoryPicker(product) },
                             modifier = Modifier.animateItem(),
                         )
                     }
@@ -227,11 +272,150 @@ fun PriceTrackerScreen(
     if (uiState.addSheet.isOpen) {
         AddProductSheet(
             state = uiState.addSheet,
+            categories = uiState.categories,
+            onSelectCategory = viewModel::setAddSheetCategory,
+            onCreateCategoryClick = {
+                viewModel.clearCategoryError()
+                categoryDialogMode = CategoryDialogMode.CreateFromAddSheet
+            },
             onInputChange = viewModel::updateAddInput,
             onSubmit = viewModel::submitAddProduct,
             onInspectPage = viewModel::openAddUrlWebView,
             onDismiss = viewModel::closeAddSheet,
         )
+    }
+
+    // Assign / Move Product to Category Sheet
+    val pickerProduct = uiState.categoryPickerProduct
+    if (pickerProduct != null) {
+        AssignCategorySheet(
+            product = pickerProduct,
+            categories = uiState.categories,
+            categoryCounts = uiState.categoryCounts,
+            onAssignCategory = { catId -> viewModel.assignCategoryToProduct(pickerProduct, catId) },
+            onCreateNewClick = {
+                viewModel.clearCategoryError()
+                categoryDialogMode = CategoryDialogMode.CreateForProduct(pickerProduct.id)
+            },
+            onDismiss = viewModel::closeCategoryPicker,
+        )
+    }
+
+    // Manage Categories Sheet
+    if (uiState.isManageCategoriesOpen) {
+        ManageCategoriesSheet(
+            categories = uiState.categories,
+            categoryCounts = uiState.categoryCounts,
+            onCreateNewClick = {
+                viewModel.clearCategoryError()
+                categoryDialogMode = CategoryDialogMode.CreateFromManage
+            },
+            onRenameClick = { cat ->
+                viewModel.clearCategoryError()
+                categoryDialogMode = CategoryDialogMode.Rename(cat)
+            },
+            onDeleteCategory = viewModel::deleteCategory,
+            onDismiss = viewModel::closeManageCategories,
+        )
+    }
+
+    // Create or Rename Category Dialog
+    when (val mode = categoryDialogMode) {
+        CategoryDialogMode.None -> Unit
+        CategoryDialogMode.CreateFromStrip -> {
+            CreateOrRenameCategoryDialog(
+                initialName = "",
+                isRename = false,
+                errorMessage = uiState.categoryErrorMessage,
+                onClearError = viewModel::clearCategoryError,
+                onConfirm = { name ->
+                    viewModel.createCategory(
+                        name = name,
+                        selectAfterCreate = true,
+                        onSuccess = { categoryDialogMode = CategoryDialogMode.None },
+                    )
+                },
+                onDismiss = {
+                    viewModel.clearCategoryError()
+                    categoryDialogMode = CategoryDialogMode.None
+                },
+            )
+        }
+        CategoryDialogMode.CreateFromAddSheet -> {
+            CreateOrRenameCategoryDialog(
+                initialName = "",
+                isRename = false,
+                errorMessage = uiState.categoryErrorMessage,
+                onClearError = viewModel::clearCategoryError,
+                onConfirm = { name ->
+                    viewModel.createCategory(
+                        name = name,
+                        assignToAddSheet = true,
+                        onSuccess = { categoryDialogMode = CategoryDialogMode.None },
+                    )
+                },
+                onDismiss = {
+                    viewModel.clearCategoryError()
+                    categoryDialogMode = CategoryDialogMode.None
+                },
+            )
+        }
+        is CategoryDialogMode.CreateForProduct -> {
+            CreateOrRenameCategoryDialog(
+                initialName = "",
+                isRename = false,
+                errorMessage = uiState.categoryErrorMessage,
+                onClearError = viewModel::clearCategoryError,
+                onConfirm = { name ->
+                    viewModel.createCategory(
+                        name = name,
+                        assignToProductId = mode.productId,
+                        onSuccess = { categoryDialogMode = CategoryDialogMode.None },
+                    )
+                },
+                onDismiss = {
+                    viewModel.clearCategoryError()
+                    categoryDialogMode = CategoryDialogMode.None
+                },
+            )
+        }
+        CategoryDialogMode.CreateFromManage -> {
+            CreateOrRenameCategoryDialog(
+                initialName = "",
+                isRename = false,
+                errorMessage = uiState.categoryErrorMessage,
+                onClearError = viewModel::clearCategoryError,
+                onConfirm = { name ->
+                    viewModel.createCategory(
+                        name = name,
+                        onSuccess = { categoryDialogMode = CategoryDialogMode.None },
+                    )
+                },
+                onDismiss = {
+                    viewModel.clearCategoryError()
+                    categoryDialogMode = CategoryDialogMode.None
+                },
+            )
+        }
+        is CategoryDialogMode.Rename -> {
+            CreateOrRenameCategoryDialog(
+                initialName = mode.category.name,
+                isRename = true,
+                errorMessage = uiState.categoryErrorMessage,
+                onClearError = viewModel::clearCategoryError,
+                onConfirm = { newName ->
+                    viewModel.renameCategory(
+                        id = mode.category.id,
+                        newName = newName,
+                        onSuccess = { categoryDialogMode = CategoryDialogMode.None },
+                    )
+                },
+                onDismiss = {
+                    viewModel.clearCategoryError()
+                    categoryDialogMode = CategoryDialogMode.None
+                },
+            )
+        }
     }
 
     // Delete Confirmation Dialog
@@ -369,6 +553,57 @@ private fun EmptyWatchlistCard(
                 text = stringResource(R.string.empty_state_cta),
                 style = MaterialTheme.typography.labelLarge,
             )
+        }
+    }
+}
+
+@Composable
+private fun EmptyCategoryCard(
+    categoryName: String,
+    onAddClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 32.dp)
+            .testTag("empty_category_state"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Folder,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(40.dp),
+        )
+        Text(
+            text = stringResource(R.string.category_empty_title, categoryName),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = stringResource(R.string.category_empty_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Button(
+            onClick = onAddClick,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .height(48.dp)
+                .testTag("empty_category_add_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(stringResource(R.string.category_empty_cta, categoryName))
         }
     }
 }

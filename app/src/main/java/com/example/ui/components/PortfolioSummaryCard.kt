@@ -60,6 +60,7 @@ fun PortfolioSummaryCard(
     refreshProgress: RefreshAllProgress,
     onRefreshAll: () -> Unit,
     onCancelRefresh: () -> Unit,
+    scopeLabel: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val extended = PriceTrackerThemeTokens.extended
@@ -122,10 +123,18 @@ fun PortfolioSummaryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val eyebrowText = if (!scopeLabel.isNullOrBlank()) {
+                    "${scopeLabel.uppercase()} • ${stringResource(R.string.summary_current_total).uppercase()}"
+                } else {
+                    stringResource(R.string.summary_current_total).uppercase()
+                }
                 Text(
-                    text = stringResource(R.string.summary_current_total).uppercase(),
+                    text = eyebrowText,
                     style = MaterialTheme.typography.labelSmall,
                     color = extended.heroOnSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
 
                 Surface(

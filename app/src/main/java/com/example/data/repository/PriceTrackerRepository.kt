@@ -1,6 +1,10 @@
 package com.example.data.repository
 
 import android.util.Log
+import androidx.room.withTransaction
+import com.example.data.local.CategoryDao
+import com.example.data.local.CategoryEntity
+import com.example.data.local.PriceTrackerDatabase
 import com.example.data.local.TrackedProductDao
 import com.example.data.local.TrackedProductEntity
 import com.example.data.remote.GeminiPriceExtractor
@@ -17,15 +21,19 @@ sealed interface RefreshOutcome {
 
 class PriceTrackerRepository(
     private val dao: TrackedProductDao,
+    private val categoryDao: CategoryDao,
+    private val database: PriceTrackerDatabase,
     private val webViewFetcher: HiddenWebViewFetcher,
     private val priceExtractor: GeminiPriceExtractor,
 ) {
     val trackedProducts: Flow<List<TrackedProductEntity>> = dao.observeAllProducts()
+    val categories: Flow<List<CategoryEntity>> = categoryDao.observeAllCategories()
 
     suspend fun getAllProductsSnapshot(): List<TrackedProductEntity> = dao.getAllProductsOnce()
 
     suspend fun addProductFromUrl(
         url: String,
+        categoryId: Long? = null,
         onStageChange: (String) -> Unit = {},
     ): Result<TrackedProductEntity> {
         return try {
@@ -59,6 +67,7 @@ class PriceTrackerRepository(
                 lastError = if (!extracted.inStock) "Currently out of stock" else null,
                 createdAt = now,
                 displayOrder = nextTopOrder,
+                categoryId = categoryId,
             )
             val id = dao.insertProduct(entity)
             Result.success(entity.copy(id = id))
@@ -174,5 +183,46 @@ class PriceTrackerRepository(
 
     suspend fun deleteProduct(id: Long) {
         dao.deleteProductById(id)
+    }
+
+    suspend fun createCategory(rawName: String): Result<CategoryEntity> {
+        val cleanName = rawName.trim()
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter a category name."))
+        }
+        val existing = categoryDao.getCategoryByNameIgnoreCase(cleanName)
+        if (existing != null) {
+            return Result.failure(IllegalArgumentException("A category named \"$cleanName\" already exists."))
+        }
+        val entity = CategoryEntity(
+            name = cleanName,
+            createdAt = System.currentTimeMillis(),
+        )
+        val id = categoryDao.insertCategory(entity)
+        return Result.success(entity.copy(id = id))
+    }
+
+    suspend fun renameCategory(id: Long, rawName: String): Result<Unit> {
+        val cleanName = rawName.trim()
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter a category name."))
+        }
+        val existing = categoryDao.getCategoryByNameIgnoreCase(cleanName)
+        if (existing != null && existing.id != id) {
+            return Result.failure(IllegalArgumentException("A category named \"$cleanName\" already exists."))
+        }
+        categoryDao.renameCategory(id = id, name = cleanName)
+        return Result.success(Unit)
+    }
+
+    suspend fun deleteCategory(id: Long) {
+        database.withTransaction {
+            dao.clearCategoryFromProducts(id)
+            categoryDao.deleteCategoryById(id)
+        }
+    }
+
+    suspend fun assignCategory(productId: Long, categoryId: Long?) {
+        dao.updateProductCategory(productId = productId, categoryId = categoryId)
     }
 }

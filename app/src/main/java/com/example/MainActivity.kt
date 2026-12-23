@@ -30,6 +30,8 @@ class MainActivity : ComponentActivity() {
         val database = PriceTrackerDatabase.getInstance(applicationContext)
         val repository = PriceTrackerRepository(
             dao = database.trackedProductDao(),
+            categoryDao = database.categoryDao(),
+            database = database,
             webViewFetcher = HiddenWebViewFetcher(applicationContext),
             priceExtractor = GeminiPriceExtractor(),
         )

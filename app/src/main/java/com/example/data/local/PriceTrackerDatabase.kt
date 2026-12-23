@@ -8,12 +8,13 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [TrackedProductEntity::class],
-    version = 2,
+    entities = [TrackedProductEntity::class, CategoryEntity::class],
+    version = 3,
     exportSchema = false,
 )
 abstract class PriceTrackerDatabase : RoomDatabase() {
     abstract fun trackedProductDao(): TrackedProductDao
+    abstract fun categoryDao(): CategoryDao
 
     companion object {
         @Volatile
@@ -40,6 +41,23 @@ abstract class PriceTrackerDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS categories (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "ALTER TABLE tracked_products ADD COLUMN categoryId INTEGER DEFAULT NULL"
+                )
+            }
+        }
+
         fun getInstance(context: Context): PriceTrackerDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -47,7 +65,7 @@ abstract class PriceTrackerDatabase : RoomDatabase() {
                     PriceTrackerDatabase::class.java,
                     "price_tracker.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

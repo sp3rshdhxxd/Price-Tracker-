@@ -38,6 +38,12 @@ interface TrackedProductDao {
         }
     }
 
+    @Query("UPDATE tracked_products SET categoryId = :categoryId WHERE id = :productId")
+    suspend fun updateProductCategory(productId: Long, categoryId: Long?)
+
+    @Query("UPDATE tracked_products SET categoryId = NULL WHERE categoryId = :categoryId")
+    suspend fun clearCategoryFromProducts(categoryId: Long)
+
     @Query("DELETE FROM tracked_products WHERE id = :id")
     suspend fun deleteProductById(id: Long)
 }

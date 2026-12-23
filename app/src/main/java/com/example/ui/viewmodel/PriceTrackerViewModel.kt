@@ -3,10 +3,12 @@ package com.example.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.CategoryEntity
 import com.example.data.local.TrackedProductEntity
 import com.example.data.remote.FetchedPageContent
 import com.example.data.repository.PriceTrackerRepository
 import com.example.data.repository.RefreshOutcome
+import com.example.util.CategorySelection
 import com.example.util.IndianCurrencyFormatter
 import com.example.util.PriceTrendFilter
 import com.example.util.ProductFilterState
@@ -45,6 +47,7 @@ data class AddProductSheetState(
     val rawInput: String = "",
     val extractedUrl: String? = null,
     val detectedStore: String? = null,
+    val selectedCategoryId: Long? = null,
     val isLoading: Boolean = false,
     val stageMessage: String = "",
     val errorMessage: String? = null,
@@ -62,11 +65,21 @@ sealed interface WebViewVerifyTarget {
 
 data class PriceTrackerUiState(
     val allProducts: List<TrackedProductEntity> = emptyList(),
+    val productsInCategory: List<TrackedProductEntity> = emptyList(),
     val displayedProducts: List<TrackedProductEntity> = emptyList(),
+    val categories: List<CategoryEntity> = emptyList(),
+    val selectedCategory: CategorySelection = CategorySelection.All,
+    val categoryCounts: Map<Long, Int> = emptyMap(),
+    val uncategorizedCount: Int = 0,
+    val categoryNamesById: Map<Long, String> = emptyMap(),
+    val summaryScopeLabel: String? = null,
     val sortOption: ProductSortOption = ProductSortOption.CUSTOM,
     val filterState: ProductFilterState = ProductFilterState(),
     val availableStores: List<String> = listOf("All", "Amazon", "Flipkart", "Apple", "Other"),
     val isFilterSheetOpen: Boolean = false,
+    val isManageCategoriesOpen: Boolean = false,
+    val categoryPickerProduct: TrackedProductEntity? = null,
+    val categoryErrorMessage: String? = null,
     val isReorderMode: Boolean = false,
     val summary: PortfolioSummary = PortfolioSummary(),
     val refreshAllProgress: RefreshAllProgress = RefreshAllProgress(),
@@ -80,9 +93,13 @@ data class PriceTrackerUiState(
 )
 
 private data class TransientUiState(
+    val selectedCategory: CategorySelection = CategorySelection.All,
     val sortOption: ProductSortOption = ProductSortOption.CUSTOM,
     val filterState: ProductFilterState = ProductFilterState(),
     val isFilterSheetOpen: Boolean = false,
+    val isManageCategoriesOpen: Boolean = false,
+    val categoryPickerProduct: TrackedProductEntity? = null,
+    val categoryErrorMessage: String? = null,
     val isReorderMode: Boolean = false,
     val refreshAllProgress: RefreshAllProgress = RefreshAllProgress(),
     val refreshingItemIds: Set<Long> = emptySet(),
@@ -104,44 +121,81 @@ class PriceTrackerViewModel(
 
     val uiState: StateFlow<PriceTrackerUiState> = combine(
         repository.trackedProducts,
+        repository.categories,
         transientState,
-    ) { products, transient ->
-        val originalTotal = products.sumOf { it.initialPriceInr }
-        val currentTotal = products.sumOf { it.currentPriceInr }
+    ) { products, categories, transient ->
+        val categoryNamesById = categories.associate { it.id to it.name }
+        val effectiveCategory = when (val selected = transient.selectedCategory) {
+            is CategorySelection.Category ->
+                if (selected.id in categoryNamesById) selected else CategorySelection.All
+            CategorySelection.Uncategorized ->
+                if (categories.isNotEmpty()) CategorySelection.Uncategorized else CategorySelection.All
+            CategorySelection.All -> CategorySelection.All
+        }
+
+        val categoryCounts = products
+            .mapNotNull { it.categoryId }
+            .groupingBy { it }
+            .eachCount()
+        val uncategorizedCount = products.count { it.categoryId == null }
+
+        val scopedProducts = ProductListOrganizer.filterByCategory(products, effectiveCategory)
+        val originalTotal = scopedProducts.sumOf { it.initialPriceInr }
+        val currentTotal = scopedProducts.sumOf { it.currentPriceInr }
         val netDiff = currentTotal - originalTotal
         val percentChange = if (originalTotal > 0.0) (netDiff / originalTotal) * 100.0 else 0.0
-        val attentionCount = products.count { !it.inStock || !it.lastError.isNullOrBlank() }
+        val attentionCount = scopedProducts.count { !it.inStock || !it.lastError.isNullOrBlank() }
 
-        val effectiveReorderMode = transient.isReorderMode && products.size > 1
+        val summaryScopeLabel = when (effectiveCategory) {
+            CategorySelection.All -> null
+            CategorySelection.Uncategorized -> "Uncategorized"
+            is CategorySelection.Category -> categoryNamesById[effectiveCategory.id]
+        }
+
+        val effectiveReorderMode = transient.isReorderMode && scopedProducts.size > 1
         val effectiveFilter = if (effectiveReorderMode) ProductFilterState() else transient.filterState
         val effectiveSort = if (effectiveReorderMode) ProductSortOption.CUSTOM else transient.sortOption
 
         val displayed = ProductListOrganizer.applyFilterAndSort(
-            products = products,
+            products = scopedProducts,
             filter = effectiveFilter,
             sortOption = effectiveSort,
         )
 
-        val presentStores = products.map { it.storeName }.toSet()
+        val presentStores = scopedProducts.map { it.storeName }.toSet()
         val storeChoices = listOf("All") +
             listOf("Amazon", "Flipkart", "Apple", "Other").filter {
                 it in presentStores || it == transient.filterState.store
             }.ifEmpty { listOf("Amazon", "Flipkart", "Apple") }
 
+        val updatedPickerProduct = transient.categoryPickerProduct?.let { picker ->
+            products.firstOrNull { it.id == picker.id }
+        }
+
         PriceTrackerUiState(
             allProducts = products,
+            productsInCategory = scopedProducts,
             displayedProducts = displayed,
+            categories = categories,
+            selectedCategory = effectiveCategory,
+            categoryCounts = categoryCounts,
+            uncategorizedCount = uncategorizedCount,
+            categoryNamesById = categoryNamesById,
+            summaryScopeLabel = summaryScopeLabel,
             sortOption = effectiveSort,
             filterState = transient.filterState,
             availableStores = storeChoices,
             isFilterSheetOpen = transient.isFilterSheetOpen,
+            isManageCategoriesOpen = transient.isManageCategoriesOpen,
+            categoryPickerProduct = updatedPickerProduct,
+            categoryErrorMessage = transient.categoryErrorMessage,
             isReorderMode = effectiveReorderMode,
             summary = PortfolioSummary(
                 originalTotalInr = originalTotal,
                 currentTotalInr = currentTotal,
                 netChangeInr = netDiff,
                 netChangePercent = percentChange,
-                itemCount = products.size,
+                itemCount = scopedProducts.size,
                 attentionCount = attentionCount,
             ),
             refreshAllProgress = transient.refreshAllProgress,
@@ -200,13 +254,161 @@ class PriceTrackerViewModel(
         }
     }
 
+    fun selectCategory(selection: CategorySelection) {
+        transientState.update { state ->
+            state.copy(
+                selectedCategory = selection,
+                isReorderMode = false,
+            )
+        }
+    }
+
+    fun openManageCategories() {
+        transientState.update {
+            it.copy(isManageCategoriesOpen = true, categoryErrorMessage = null)
+        }
+    }
+
+    fun closeManageCategories() {
+        transientState.update {
+            it.copy(isManageCategoriesOpen = false, categoryErrorMessage = null)
+        }
+    }
+
+    fun clearCategoryError() {
+        transientState.update { it.copy(categoryErrorMessage = null) }
+    }
+
+    fun createCategory(
+        name: String,
+        selectAfterCreate: Boolean = false,
+        assignToAddSheet: Boolean = false,
+        assignToProductId: Long? = null,
+        onSuccess: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val result = repository.createCategory(name)
+            result.fold(
+                onSuccess = { created ->
+                    transientState.update { state ->
+                        state.copy(
+                            categoryErrorMessage = null,
+                            selectedCategory = if (selectAfterCreate) {
+                                CategorySelection.Category(created.id)
+                            } else {
+                                state.selectedCategory
+                            },
+                            addSheet = if (assignToAddSheet && state.addSheet.isOpen) {
+                                state.addSheet.copy(selectedCategoryId = created.id)
+                            } else {
+                                state.addSheet
+                            },
+                            categoryPickerProduct = if (assignToProductId != null) {
+                                null
+                            } else {
+                                state.categoryPickerProduct
+                            },
+                            snackbarMessage = "Created category \"${created.name}\"",
+                        )
+                    }
+                    if (assignToProductId != null) {
+                        repository.assignCategory(assignToProductId, created.id)
+                    }
+                    onSuccess()
+                },
+                onFailure = { err ->
+                    transientState.update {
+                        it.copy(categoryErrorMessage = err.localizedMessage ?: "Could not create category.")
+                    }
+                }
+            )
+        }
+    }
+
+    fun renameCategory(
+        id: Long,
+        newName: String,
+        onSuccess: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val result = repository.renameCategory(id, newName)
+            result.fold(
+                onSuccess = {
+                    transientState.update {
+                        it.copy(
+                            categoryErrorMessage = null,
+                            snackbarMessage = "Renamed category to \"${newName.trim()}\"",
+                        )
+                    }
+                    onSuccess()
+                },
+                onFailure = { err ->
+                    transientState.update {
+                        it.copy(categoryErrorMessage = err.localizedMessage ?: "Could not rename category.")
+                    }
+                }
+            )
+        }
+    }
+
+    fun deleteCategory(category: CategoryEntity) {
+        viewModelScope.launch {
+            repository.deleteCategory(category.id)
+            transientState.update { state ->
+                val resetSelected = (state.selectedCategory as? CategorySelection.Category)?.id == category.id
+                state.copy(
+                    selectedCategory = if (resetSelected) CategorySelection.All else state.selectedCategory,
+                    addSheet = if (state.addSheet.selectedCategoryId == category.id) {
+                        state.addSheet.copy(selectedCategoryId = null)
+                    } else {
+                        state.addSheet
+                    },
+                    categoryErrorMessage = null,
+                    snackbarMessage = "Deleted \"${category.name}\". Items moved to Uncategorized.",
+                )
+            }
+        }
+    }
+
+    fun openCategoryPicker(product: TrackedProductEntity) {
+        transientState.update {
+            it.copy(categoryPickerProduct = product, categoryErrorMessage = null)
+        }
+    }
+
+    fun closeCategoryPicker() {
+        transientState.update {
+            it.copy(categoryPickerProduct = null, categoryErrorMessage = null)
+        }
+    }
+
+    fun assignCategoryToProduct(product: TrackedProductEntity, categoryId: Long?) {
+        val targetName = categoryId?.let { uiState.value.categoryNamesById[it] }
+        transientState.update { it.copy(categoryPickerProduct = null) }
+        viewModelScope.launch {
+            repository.assignCategory(product.id, categoryId)
+            val msg = if (targetName != null) {
+                "Moved to \"$targetName\""
+            } else {
+                "Removed category from item"
+            }
+            transientState.update { it.copy(snackbarMessage = msg) }
+        }
+    }
+
+    fun setAddSheetCategory(categoryId: Long?) {
+        transientState.update { state ->
+            state.copy(addSheet = state.addSheet.copy(selectedCategoryId = categoryId))
+        }
+    }
+
     fun toggleReorderMode() {
-        val currentProducts = uiState.value.allProducts
-        if (currentProducts.size <= 1) {
+        val scopedCount = uiState.value.productsInCategory.size
+        if (scopedCount <= 1) {
             transientState.update {
                 it.copy(
                     isReorderMode = false,
-                    snackbarMessage = "Add at least 2 products to rearrange tiles.",
+                    snackbarMessage = "Add at least 2 products in this view to rearrange tiles.",
                 )
             }
             return
@@ -238,8 +440,13 @@ class PriceTrackerViewModel(
             filter = ProductFilterState(),
             sortOption = ProductSortOption.CUSTOM,
         )
-        val newOrderIds = ProductListOrganizer.reorderIds(
-            orderedProducts = orderedCustom,
+        val subsetCustom = ProductListOrganizer.filterByCategory(
+            products = orderedCustom,
+            selection = uiState.value.selectedCategory,
+        )
+        val newOrderIds = ProductListOrganizer.reorderIdsInSubset(
+            fullOrderedProducts = orderedCustom,
+            subsetOrderedProducts = subsetCustom,
             targetId = productId,
             delta = delta,
         ) ?: return
@@ -251,6 +458,7 @@ class PriceTrackerViewModel(
 
     fun openAddSheet(prefillText: String = "") {
         val extracted = UrlExtractor.extractFirstUrl(prefillText)
+        val defaultCategoryId = (uiState.value.selectedCategory as? CategorySelection.Category)?.id
         transientState.update {
             it.copy(
                 addSheet = AddProductSheetState(
@@ -258,6 +466,7 @@ class PriceTrackerViewModel(
                     rawInput = prefillText,
                     extractedUrl = extracted,
                     detectedStore = extracted?.let(UrlExtractor::inferStoreName),
+                    selectedCategoryId = defaultCategoryId,
                     isLoading = false,
                     stageMessage = "",
                     errorMessage = null,
@@ -293,6 +502,7 @@ class PriceTrackerViewModel(
      */
     fun handleSharedText(sharedText: String) {
         val extracted = UrlExtractor.extractFirstUrl(sharedText)
+        val defaultCategoryId = (uiState.value.selectedCategory as? CategorySelection.Category)?.id
         if (extracted != null) {
             transientState.update {
                 it.copy(
@@ -301,6 +511,7 @@ class PriceTrackerViewModel(
                         rawInput = sharedText,
                         extractedUrl = extracted,
                         detectedStore = UrlExtractor.inferStoreName(extracted),
+                        selectedCategoryId = defaultCategoryId,
                         isLoading = false,
                         stageMessage = "",
                         errorMessage = null,
@@ -316,6 +527,7 @@ class PriceTrackerViewModel(
                         rawInput = sharedText,
                         extractedUrl = null,
                         detectedStore = null,
+                        selectedCategoryId = defaultCategoryId,
                         isLoading = false,
                         stageMessage = "",
                         errorMessage = "No valid http:// or https:// link found in shared text.",
@@ -356,7 +568,10 @@ class PriceTrackerViewModel(
             }
 
             try {
-                val result = repository.addProductFromUrl(url) { stage ->
+                val result = repository.addProductFromUrl(
+                    url = url,
+                    categoryId = currentSheet.selectedCategoryId,
+                ) { stage ->
                     transientState.update { state ->
                         state.copy(addSheet = state.addSheet.copy(stageMessage = stage))
                     }
@@ -398,7 +613,11 @@ class PriceTrackerViewModel(
         if (transientState.value.refreshAllProgress.isRefreshing) return
 
         refreshAllJob = viewModelScope.launch {
-            val items = repository.getAllProductsSnapshot()
+            val activeCategory = uiState.value.selectedCategory
+            val items = ProductListOrganizer.filterByCategory(
+                products = repository.getAllProductsSnapshot(),
+                selection = activeCategory,
+            )
             if (items.isEmpty()) {
                 transientState.update {
                     it.copy(snackbarMessage = "Add at least one product first.")

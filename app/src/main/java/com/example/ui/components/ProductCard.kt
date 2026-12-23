@@ -17,12 +17,14 @@ import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -60,6 +62,8 @@ fun ProductCard(
     onOpenExternal: () -> Unit,
     onDelete: () -> Unit,
     onOpenWebViewVerify: () -> Unit,
+    categoryName: String? = null,
+    onChangeCategory: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val extended = PriceTrackerThemeTokens.extended
@@ -221,6 +225,38 @@ fun ProductCard(
                     )
                 }
 
+                // Optional Category pill (tappable to move product)
+                if (!categoryName.isNullOrBlank()) {
+                    Surface(
+                        onClick = onChangeCategory,
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("product_category_badge_${product.id}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = categoryName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
                 // Product Name (max 2 lines)
                 Text(
                     text = product.productName,
@@ -374,6 +410,23 @@ fun ProductCard(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onChangeCategory,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("move_category_button_${product.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Folder,
+                                contentDescription = stringResource(R.string.category_assign_cd),
+                                tint = if (!categoryName.isNullOrBlank()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                         IconButton(
                             onClick = onOpenExternal,
                             modifier = Modifier

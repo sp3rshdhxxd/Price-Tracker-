@@ -17,4 +17,5 @@ data class TrackedProductEntity(
     val lastError: String? = null,
     val createdAt: Long = lastUpdated,
     val displayOrder: Int = 0,
+    val categoryId: Long? = null,
 )

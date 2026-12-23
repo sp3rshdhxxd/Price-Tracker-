@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.local.TrackedProductEntity
+import com.example.util.CategorySelection
 import com.example.util.IndianCurrencyFormatter
 import com.example.util.PriceTrendFilter
 import com.example.util.ProductFilterState
@@ -132,5 +133,65 @@ class ExampleUnitTest {
         assertFalse(UrlExtractor.hasProductVariantChanged(flipkartBase, flipkartSamePidNoise))
         assertFalse(UrlExtractor.hasProductVariantChanged(flipkartBase, flipkartReviews))
         assertFalse(UrlExtractor.hasProductVariantChanged(flipkartBase, flipkartCart))
+    }
+
+    @Test
+    fun filtersByCategoryAndReordersSubsetWithoutDisruptingOtherItems() {
+        val items = listOf(
+            TrackedProductEntity(
+                id = 1L, url = "https://www.apple.com/in/shop/buy-mac", productName = "MacBook Pro",
+                storeName = "Apple", initialPriceInr = 200000.0, currentPriceInr = 210000.0,
+                inStock = true, lastUpdated = 100L, createdAt = 100L, displayOrder = 0, categoryId = 10L,
+            ),
+            TrackedProductEntity(
+                id = 2L, url = "https://www.amazon.in/dp/B0ABCDEF12", productName = "Mixer Grinder",
+                storeName = "Amazon", initialPriceInr = 4500.0, currentPriceInr = 5000.0,
+                inStock = true, lastUpdated = 200L, createdAt = 200L, displayOrder = 1, categoryId = 20L,
+            ),
+            TrackedProductEntity(
+                id = 3L, url = "https://www.flipkart.com/p/itm123?pid=MOB123", productName = "AirPods",
+                storeName = "Flipkart", initialPriceInr = 20000.0, currentPriceInr = 22000.0,
+                inStock = true, lastUpdated = 300L, createdAt = 300L, displayOrder = 2, categoryId = 10L,
+            ),
+            TrackedProductEntity(
+                id = 4L, url = "https://www.amazon.in/dp/B0UNCAT001", productName = "USB-C Cable",
+                storeName = "Amazon", initialPriceInr = 1000.0, currentPriceInr = 1000.0,
+                inStock = true, lastUpdated = 400L, createdAt = 400L, displayOrder = 3, categoryId = null,
+            ),
+        )
+
+        val all = ProductListOrganizer.filterByCategory(items, CategorySelection.All)
+        assertEquals(listOf(1L, 2L, 3L, 4L), all.map { it.id })
+
+        val forMe = ProductListOrganizer.filterByCategory(items, CategorySelection.Category(10L))
+        assertEquals(listOf(1L, 3L), forMe.map { it.id })
+
+        val uncategorized = ProductListOrganizer.filterByCategory(items, CategorySelection.Uncategorized)
+        assertEquals(listOf(4L), uncategorized.map { it.id })
+
+        // Category + sorting by price low-to-high
+        val sortedCategory = ProductListOrganizer.applyFilterAndSort(
+            forMe, ProductFilterState(), ProductSortOption.PRICE_LOW_TO_HIGH
+        )
+        assertEquals(listOf(3L, 1L), sortedCategory.map { it.id })
+
+        // Reordering within category 10 swaps slots 0 and 2 while keeping items 2 and 4 in slots 1 and 3
+        val fullOrdered = ProductListOrganizer.applyFilterAndSort(items, ProductFilterState(), ProductSortOption.CUSTOM)
+        val subsetOrdered = ProductListOrganizer.filterByCategory(fullOrdered, CategorySelection.Category(10L))
+        val reordered = ProductListOrganizer.reorderIdsInSubset(
+            fullOrderedProducts = fullOrdered,
+            subsetOrderedProducts = subsetOrdered,
+            targetId = 3L,
+            delta = -1,
+        )
+        assertEquals(listOf(3L, 2L, 1L, 4L), reordered)
+        assertNull(
+            ProductListOrganizer.reorderIdsInSubset(
+                fullOrderedProducts = fullOrdered,
+                subsetOrderedProducts = subsetOrdered,
+                targetId = 1L,
+                delta = -1,
+            )
+        )
     }
 }

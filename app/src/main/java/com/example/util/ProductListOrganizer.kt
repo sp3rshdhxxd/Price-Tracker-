@@ -37,7 +37,24 @@ data class ProductFilterState(
         get() = activeFilterCount > 0
 }
 
+sealed interface CategorySelection {
+    data object All : CategorySelection
+    data object Uncategorized : CategorySelection
+    data class Category(val id: Long) : CategorySelection
+}
+
 object ProductListOrganizer {
+
+    fun filterByCategory(
+        products: List<TrackedProductEntity>,
+        selection: CategorySelection,
+    ): List<TrackedProductEntity> {
+        return when (selection) {
+            CategorySelection.All -> products
+            CategorySelection.Uncategorized -> products.filter { it.categoryId == null }
+            is CategorySelection.Category -> products.filter { it.categoryId == selection.id }
+        }
+    }
 
     fun applyFilterAndSort(
         products: List<TrackedProductEntity>,
@@ -109,6 +126,28 @@ object ProductListOrganizer {
         val moved = mutableIds.removeAt(currentIndex)
         mutableIds.add(targetIndex, moved)
         return mutableIds
+    }
+
+    /**
+     * Reorders targetId within a visible subset (such as a single category) while preserving
+     * the relative slots and positions of items outside that subset.
+     */
+    fun reorderIdsInSubset(
+        fullOrderedProducts: List<TrackedProductEntity>,
+        subsetOrderedProducts: List<TrackedProductEntity>,
+        targetId: Long,
+        delta: Int,
+    ): List<Long>? {
+        val reorderedSubset = reorderIds(subsetOrderedProducts, targetId, delta) ?: return null
+        val subsetIdSet = reorderedSubset.toSet()
+        var subsetCursor = 0
+        return fullOrderedProducts.map { item ->
+            if (item.id in subsetIdSet) {
+                reorderedSubset[subsetCursor++]
+            } else {
+                item.id
+            }
+        }
     }
 
     private fun percentChange(item: TrackedProductEntity): Double {

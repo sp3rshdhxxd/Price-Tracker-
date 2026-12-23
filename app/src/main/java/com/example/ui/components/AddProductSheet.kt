@@ -43,12 +43,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.CategoryEntity
 import com.example.ui.viewmodel.AddProductSheetState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddProductSheet(
     state: AddProductSheetState,
+    categories: List<CategoryEntity>,
+    onSelectCategory: (Long?) -> Unit,
+    onCreateCategoryClick: () -> Unit,
     onInputChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onInspectPage: (String) -> Unit,
@@ -248,6 +252,13 @@ fun AddProductSheet(
                     }
                 }
             }
+
+            CategoryPickerChips(
+                categories = categories,
+                selectedCategoryId = state.selectedCategoryId,
+                onSelectCategory = onSelectCategory,
+                onCreateNewClick = onCreateCategoryClick,
+            )
 
             Button(
                 onClick = onSubmit,
